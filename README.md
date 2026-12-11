@@ -43,11 +43,32 @@ prints the log lines themselves.
 The parser labels and does not diagnose. Why something happened is for whoever reads the labels
 beside the logs.
 
+Beside the metrics, the log answers who was there. `clients` reads the connection, authentication
+and client-metadata lines — all of them severity I, so nothing that ranks by severity ever shows
+them — into connection activity per node and time bucket, the addresses that connected with their
+applications and drivers, the authentication failures grouped by user, database, mechanism and the
+error's name, and the slow operations attributed to the client that ran them. A client is named by
+the connection the server logged it on (`ctx: "conn188052"`), never by its address alone; when that
+connection ends the context is dropped, because the next connection of that number is somebody
+else. An operation whose connection this log never introduced is counted apart rather than guessed
+at: behind a router most connections are pooled and opened before the log begins, so a large
+unattributed share is the normal reading there and not a missing answer.
+
+A slow query is identified by the shape the server computed for it — `queryShapeHash` on 8.0,
+`planCacheShapeHash` on 7.0, `queryHash` before that. Lines that carry none are identified by the
+command's own structure instead: the document with every value replaced by what kind of value it
+was, hashed, and printed as `local:<hash>` so it is never read as the server's own. Nothing of the
+customer's data is kept in it or printed from it. Only a line that carried no command at all falls
+back to a namespace/operation/plan group.
+
 Descriptions report measurements, derived values and their support, never preset causes or fixes.
 Numeric bands, thresholds and review priorities are fixed navigation references, not incident
 severity or discovered server limits. Label IDs name the measurement and the fixed number it is
 read against (`cpu.busy_above_95`, `cache.fill_above_95`), not a condition of the server.
-Time views report normalized valid-sample shares, not continuous elapsed durations. Log signals
+Time views report normalized valid-sample shares, not continuous elapsed durations; a minute whose
+samples mostly carried no value is dropped rather than scaled up from the few that did. A counter's
+rate is not read across a gap in the samples longer than ten of them, or five minutes, because the
+difference spread over a gap is the gap's average and not a reading of the moment it ended. Log signals
 report text-pattern matches with match conditions, message/attribute provenance and actual logged
 severity counts. `review_priority` replaces the former parser-assigned signal `severity` field;
 it is a sorting aid, not MongoDB severity or customer impact. Band names are descriptive magnitude
@@ -63,7 +84,7 @@ the ones above it.
 | Layer | Packages | What they do |
 | --- | --- | --- |
 | Reading the bundle | `source`, `ingest`, `store`, `ftdc`, `metrics`, `series`, `collector`, `shell`, `timeparse` | Find what a bundle holds, read every log line once into a SQLite store, decode FTDC, know what each FTDC path is and turn counters into per-second rates (`metrics`), hold a metric over a window as data (`series`), read the collector's side outputs, parse the times people type. |
-| Describing it | `label` (FTDC), `analyze` (logs), `classify` (composite patterns) | `label` turns FTDC into labels from the rules in `internal/label/rules`; `analyze` turns stored log lines into slow query shapes, replication events, catalogue changes, logged conditions and log groups; `classify` names a fixed symptom pattern, such as `io_saturation`, when several labels are at or past their own bands together on the same node. |
+| Describing it | `label` (FTDC), `analyze` (logs), `classify` (composite patterns) | `label` turns FTDC into labels from the rules in `internal/label/rules`; `analyze` turns stored log lines into slow query shapes, replication events, connection and client activity, catalogue changes, logged conditions and log groups; `classify` names a fixed symptom pattern, such as `io_saturation`, when several labels are at or past their own bands together on the same node. |
 | Narrowing | `funnel` | The stall (every label, sorted for a first look) and an opened label (its stretches, its windows). |
 | Showing | `render`, `cli` | Terminal tables and charts, and one command per question. |
 | Serving agents | `mcpserver`, `guard` | `mongo-parser mcp` serves every command as an MCP tool over stdio; `mongo-parser hook` is the PreToolUse hook that keeps file and shell tools out of the bundles this machine has stores for. |
@@ -98,6 +119,13 @@ what — its usual and peak reading, when the peak was, and the command that ope
 instance of a per-instance label, such as the busiest disk. A label named this way is left out of
 the stall's own open and notice lists: the match already carries its reading, so the stall does not
 repeat it under a second heading.
+
+"Together" is the whole of what a classifier claims, so the conditions must have been met in the
+same minutes, not merely somewhere in the same window. A disk busy during the night's backup and a
+CPU in I/O wait at noon are two readings of one node, not the pattern the classifier names. Every
+match reports the minutes in which all of its conditions held at once — the first, the last and how
+many — and each piece of evidence reports what it read in those minutes beside its own worst
+minute, wherever that was.
 
 The classifiers are checked the same way the rules are: an unknown label, an unknown band, or fewer
 than two conditions is refused when the binary starts.
@@ -165,6 +193,19 @@ the chart shows the underlying signal, not the normalized s/min view. Ordinary l
 sample-weighted means; depletion charts retain minima. Exact sample extrema remain in the summary
 and JSON. `plot_aggregation` records the selected plotting rule. Charts appear outside the statistics table,
 with a UTC time axis. `metrics`, log activity and slow-query time-series use the same bar renderer.
+
+`slow --redact` prints each example command as its structure alone — `{filter:{qty:{$gt:?number},
+status:?string},find:?string}` — for a reading that can be pasted into a ticket or handed to a model
+without the customer's values travelling with it. `mongo_slow` takes the same option.
+
+## Reading events by what they are, not by what they say
+
+MongoDB stamps every structured line with an id that does not change when the words do, and the
+words have changed before. Replica set transitions, elections, step downs, process starts and
+shutdowns, connections and authentication are read by id as well as by message text, so a line
+whose sentence this parser has never seen is still read. Only ids seen in real lines are used:
+`internal/analyze/logids.go` lists each one with the message it was seen with, because an id whose
+meaning is a guess would file a line under something it never said.
 
 ## Develop
 
