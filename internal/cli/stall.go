@@ -239,16 +239,31 @@ func renderClassified(found []classify.Match, options render.TableOptions) strin
 		parts := make([]string, len(m.Because))
 		for i, e := range m.Because {
 			name := strings.TrimSpace(e.Label + " " + e.Instance)
-			parts[i] = fmt.Sprintf("%s %s (usual %s, p95 %s, peak %s)",
-				name, e.Band, amount(e.Usual, e.Unit), amount(e.P95, e.Unit), secondAt(e.Peak, e.Unit, e.PeakAt))
+			// The reading printed is the one from the shared minutes, because that is what the
+			// match rests on; the label's own worst minute, wherever it was, is in its own row.
+			parts[i] = fmt.Sprintf("%s %s (usual %s, p95 %s, together %s)",
+				name, e.Band, amount(e.Usual, e.Unit), amount(e.P95, e.Unit), secondAt(e.Together, e.Unit, e.TogetherAt))
 		}
 		return strings.Join(parts, "; ")
 	}
 	return render.Table([]render.Column{
 		{Title: "Node", Values: text(func(m classify.Match) string { return m.Source })},
 		{Title: "Pattern", Values: text(func(m classify.Match) string { return m.Title })},
+		{Title: "Together", Values: text(func(m classify.Match) string { return togetherWindow(m.Together) })},
 		{Title: "Because", Values: text(because), Elastic: true},
 	}, options)
+}
+
+// togetherWindow says when every condition of a match held at once: the first and last of those
+// minutes, and how many there were, because they need not run unbroken between the two.
+func togetherWindow(w classify.Window) string {
+	if w.Minutes == 0 {
+		return "-"
+	}
+	if w.Minutes == 1 {
+		return w.From.Format("01-02 15:04") + " (1 min)"
+	}
+	return fmt.Sprintf("%s-%s (%d min)", w.From.Format("01-02 15:04"), w.To.Format("15:04"), w.Minutes)
 }
 
 // skippedNote says which labels a node could not have and why, grouped by reason, so a missing label

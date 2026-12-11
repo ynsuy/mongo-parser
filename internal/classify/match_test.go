@@ -224,3 +224,72 @@ func TestConnectionStormMatchesScarceAndRejected(t *testing.T) {
 	}
 	mustMatch(t, run(samplesFor(1800, paths), "n", "7.0.0"), "connection_storm")
 }
+
+// A CPU busy in one hour and threads queued in the next is not cpu_saturation: a classifier names
+// a combination, and two labels that were never elevated in the same minutes are not one.
+func TestConditionsInDifferentHoursDoNotMatch(t *testing.T) {
+	cpu := "systemMetrics/cpu/"
+	busyFirstHalf := func(i int) float64 {
+		if i < 1800 {
+			return 840
+		}
+		return 100
+	}
+	paths := map[string]func(int) float64{
+		cpu + "user_ms":   counter(busyFirstHalf),
+		cpu + "idle_ms":   counter(func(i int) float64 { return 1000 - busyFirstHalf(i) }),
+		cpu + "iowait_ms": counter(func(int) float64 { return 0 }),
+		// Four runnable threads for four cores, but only in the second half, after the CPU calmed.
+		"systemMetrics/cpu/procs_running": func(i int) float64 {
+			if i < 1800 {
+				return 0
+			}
+			return 4
+		},
+		"systemMetrics/cpu/num_logical_cores": func(int) float64 { return 4 },
+	}
+	idleCPU(paths)
+	results := run(samplesFor(3600, paths), "n", "8.0.0")
+	for _, m := range Classify(results) {
+		if m.Name == "cpu_saturation" {
+			t.Fatalf("the two labels peaked an hour apart; cpu_saturation should not fire: %+v", m)
+		}
+	}
+}
+
+// A match says when its conditions held at once, and each piece of evidence what it read then.
+func TestMatchReportsWhenTheConditionsHeldTogether(t *testing.T) {
+	cpu := "systemMetrics/cpu/"
+	paths := map[string]func(int) float64{
+		cpu + "user_ms":                       counter(func(int) float64 { return 840 }),
+		cpu + "idle_ms":                       counter(func(int) float64 { return 160 }),
+		cpu + "iowait_ms":                     counter(func(int) float64 { return 0 }),
+		"systemMetrics/cpu/procs_running":     func(int) float64 { return 4 },
+		"systemMetrics/cpu/num_logical_cores": func(int) float64 { return 4 },
+	}
+	idleCPU(paths)
+	results := run(samplesFor(1800, paths), "n", "8.0.0")
+	var found *Match
+	for _, m := range Classify(results) {
+		if m.Name == "cpu_saturation" {
+			found = &m
+		}
+	}
+	if found == nil {
+		t.Fatalf("cpu_saturation did not match")
+	}
+	if found.Together.Minutes < 20 {
+		t.Fatalf("half an hour of both conditions should be most of its minutes: %+v", found.Together)
+	}
+	if found.Together.From.Before(start) || found.Together.To.After(start.Add(30*time.Minute)) {
+		t.Fatalf("the window should sit inside the samples: %+v", found.Together)
+	}
+	for _, e := range found.Because {
+		if e.TogetherAt.IsZero() || e.Together == 0 {
+			t.Fatalf("every piece of evidence needs its reading from the shared minutes: %+v", e)
+		}
+		if e.TogetherAt.Before(found.Together.From.Add(-time.Minute)) || e.TogetherAt.After(found.Together.To.Add(time.Minute)) {
+			t.Fatalf("%s read its worst shared minute outside the shared window: %+v", e.Label, e)
+		}
+	}
+}
