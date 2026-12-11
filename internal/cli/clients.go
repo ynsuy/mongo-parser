@@ -92,8 +92,8 @@ func attributionNote(loads []analyze.ClientLoad, unattributed analyze.ClientLoad
 	if total == 0 {
 		return ""
 	}
-	return fmt.Sprintf("\n%d of %s were run on a connection this log introduced; %d were not. Connections pooled by a router or opened before the log begins are the usual reason.",
-		attributed, plural(total, "slow operation"), unattributed.Count)
+	return fmt.Sprintf("\n%d of %s were written on a connection this log introduced; %d were not. Connections pooled by a router or opened before the log begins are the usual reason.\nThis counts lines, where slow counts operations: a command logged beside the statement it carried is two lines here and one operation there.",
+		attributed, plural(total, "slow query line"), unattributed.Count)
 }
 
 // renderConnBuckets is connection and authentication activity per node over time.
