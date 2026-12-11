@@ -20,9 +20,10 @@ func runSlow(root string, args []string) error {
 	plan := flags.String("plan", "", "only this plan, e.g. COLLSCAN")
 	namespace := flags.String("ns", "", "only this namespace")
 	operation := flags.String("op", "", "only these operations: a command name, a comma-separated list, or a group ("+strings.Join(analyze.OperationGroups(), ", ")+")")
-	queryHash := flags.String("query-hash", "", "only this logged queryHash or planCacheShapeHash")
+	queryHash := flags.String("query-hash", "", "only this shape: a logged queryShapeHash, planCacheShapeHash or queryHash, or a local:<hash> the parser computed from the command")
 	binSeconds := flags.Int64("bin", 0, "bin size in seconds for the timeline chart; chosen from the window by default")
 	noChart := flags.Bool("no-chart", false, "table only, without the timeline chart above it")
+	redact := flags.Bool("redact", false, "print each example command as its structure alone, with every value replaced by the kind of value it was")
 	noWaits := flags.Bool("no-waits", false, "leave out the breakdown of where the time went")
 	noDetail := flags.Bool("no-detail", false, "leave out the distribution and charts a filter would otherwise add")
 	examples := flags.Int("examples", -1, "how many real executions of the shape to show, slowest first; 3 once a filter has narrowed the set")
@@ -87,7 +88,7 @@ func runSlow(root string, args []string) error {
 	// "how many slow queries ran" is not a question about the twenty costliest shapes.
 	matched := make([]analyze.Shape, 0, len(queries.Shapes()))
 	for _, shape := range queries.Shapes() {
-		if (*queryHash != "" && shape.QueryHash != *queryHash && shape.PlanCacheShapeHash != *queryHash) || (*plan != "" && shape.Plan != *plan) || (*namespace != "" && shape.Namespace != *namespace) {
+		if (*queryHash != "" && !matchesHash(shape, *queryHash)) || (*plan != "" && shape.Plan != *plan) || (*namespace != "" && shape.Namespace != *namespace) {
 			continue
 		}
 		if !analyze.MatchesOperation(*operation, shape.Operation) {
@@ -157,10 +158,10 @@ func runSlow(root string, args []string) error {
 	if detail {
 		lead := shapes[0]
 		runs := sampled.Of(lead.Namespace, lead.Operation, lead.Plan, lead.ID)
-		executionExamples = slowExecutionExamples(lead, runs, *examples)
+		executionExamples = slowExecutionExamples(lead, runs, *examples, *redact)
 		body := renderShapeDetail(lead, first, last, *binSeconds, outputWidth(c.width), useColour)
 		if len(runs) > 0 {
-			body += "\n\n" + plural(len(runs), "slowest logged execution") + "\n" + renderExecutions(runs, options)
+			body += "\n\n" + plural(len(runs), "slowest logged execution") + "\n" + renderExecutions(runs, *redact, options)
 		}
 		rendered += "\n\n" + section(detailTitle(lead, len(matched)), body)
 	}
@@ -212,9 +213,23 @@ func runSlow(root string, args []string) error {
 // The same executions shown in the terminal are structured evidence, not presentation text.
 // Sampling is deliberately explicit: examples are the slowest retained executions of the lead
 // group, not a representative workload sample or every operation matching the tool's filters.
-func slowExecutionExamples(shape analyze.Shape, executions []analyze.Execution, requested int) map[string]any {
+func slowExecutionExamples(shape analyze.Shape, executions []analyze.Execution, requested int, redact bool) map[string]any {
 	if executions == nil {
 		executions = []analyze.Execution{}
+	}
+	if redact {
+		// The command is the only field here that carries the customer's own values. Replaced by
+		// its structure, the example still says what ran and what it cost.
+		kept := make([]analyze.Execution, 0, len(executions))
+		for _, execution := range executions {
+			shape, ok := analyze.CommandShape(execution.Command)
+			execution.Command = nil
+			if ok {
+				execution.CommandShape = shape
+			}
+			kept = append(kept, execution)
+		}
+		executions = kept
 	}
 	return map[string]any{
 		"shape_id": shape.ID, "ns": shape.Namespace, "operation": shape.Operation, "plan": shape.Plan,
@@ -266,7 +281,7 @@ func detailTitle(shape analyze.Shape, matched int) string {
 // groupingNote explains how the shapes were identified, which is what makes their number readable.
 func groupingNote(counts map[string]int) string {
 	parts := make([]string, 0, 3)
-	for _, kind := range []string{"queryHash", "planCacheShapeHash", "namespace"} {
+	for _, kind := range []string{"queryShapeHash", "planCacheShapeHash", "queryHash", "command_shape", "namespace"} {
 		if counts[kind] > 0 {
 			parts = append(parts, fmt.Sprintf("%d by %s", counts[kind], kind))
 		}
@@ -315,4 +330,16 @@ func topErrors(byName map[string]int) string {
 		parts = append(parts, fmt.Sprintf("%s×%d", e.name, e.count))
 	}
 	return strings.Join(parts, ", ")
+}
+
+// matchesHash reports whether a shape answers to the identifier asked for: any of the hashes the
+// server logged for it, or the local one the parser computed from the command, written the way the
+// tables print it.
+func matchesHash(shape analyze.Shape, want string) bool {
+	for _, have := range []string{shape.QueryShapeHash, shape.PlanCacheShapeHash, shape.QueryHash, shape.Label()} {
+		if have != "" && have == want {
+			return true
+		}
+	}
+	return shape.CommandShape != "" && shape.CommandShape == want
 }

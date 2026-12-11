@@ -33,7 +33,10 @@ type Execution struct {
 	// Command is the command document as the server logged it. It carries the query predicate,
 	// which is the single most useful thing on the line and the single most sensitive.
 	Command json.RawMessage `json:"command,omitempty"`
-	AppName string          `json:"application,omitempty"`
+	// CommandShape is the command with its values replaced by what kind of value each was, filled
+	// in instead of Command when the caller asked for the example without the customer's data.
+	CommandShape string `json:"command_shape,omitempty"`
+	AppName      string `json:"application,omitempty"`
 }
 
 // ShapeFilter selects which executions to keep. An empty field matches anything.

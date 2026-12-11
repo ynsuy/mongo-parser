@@ -39,9 +39,18 @@ func TestLoggedShapeIdentity(t *testing.T) {
 }
 
 func TestMissingHashAndNewHash(t *testing.T) {
+	// No hash from the server, but the command says what ran: the shape is the command's own
+	// structure, computed here and marked as local so it is never read as the server's.
 	s := NewSlowQueries()
 	s.Add(rec("Slow query", `{"ns":"db.items","command":{"find":"items","filter":{"x":42}}}`))
 	shape := s.Shapes()[0]
+	if shape.ID != "" || shape.GroupedBy != "command_shape" || !strings.HasPrefix(shape.Label(), "local:") {
+		t.Fatalf("want a local command shape: %+v", shape)
+	}
+	// Nothing to read the structure off: the line can only be put in its namespace group.
+	s = NewSlowQueries()
+	s.Add(rec("Slow query", `{"ns":"db.items"}`))
+	shape = s.Shapes()[0]
 	if shape.ID != "" || shape.GroupedBy != "namespace" || shape.Label() != "not logged" {
 		t.Fatalf("invented shape: %+v", shape)
 	}
@@ -50,6 +59,32 @@ func TestMissingHashAndNewHash(t *testing.T) {
 	shape = s.Shapes()[0]
 	if shape.ID != "NEW12345" || shape.QueryHash != "OLD12345" || shape.PlanCacheShapeHash != "NEW12345" || shape.GroupedBy != "planCacheShapeHash" {
 		t.Fatalf("lost logged hashes: %+v", shape)
+	}
+	// From 8.0 the server computes a shape of its own, and that is the one a line is identified by.
+	s = NewSlowQueries()
+	s.Add(rec("Slow query", `{"ns":"db.items","queryShapeHash":"SHAPE001","queryHash":"OLD12345","planCacheShapeHash":"NEW12345","command":{"find":"items"}}`))
+	shape = s.Shapes()[0]
+	if shape.ID != "SHAPE001" || shape.GroupedBy != "queryShapeHash" || shape.QueryShapeHash != "SHAPE001" {
+		t.Fatalf("queryShapeHash should identify the shape: %+v", shape)
+	}
+}
+
+// Two scans of one collection under different filters are two shapes. Grouped by namespace,
+// operation and plan alone they were one row, and the table said there was one query where there
+// were two.
+func TestCommandShapeSeparatesDifferentFilters(t *testing.T) {
+	s := NewSlowQueries()
+	s.Add(rec("Slow query", `{"ns":"db.items","planSummary":"COLLSCAN","command":{"find":"items","filter":{"x":42}}}`))
+	s.Add(rec("Slow query", `{"ns":"db.items","planSummary":"COLLSCAN","command":{"find":"items","filter":{"x":43}}}`))
+	s.Add(rec("Slow query", `{"ns":"db.items","planSummary":"COLLSCAN","command":{"find":"items","filter":{"status":"new"}}}`))
+	shapes := s.Shapes()
+	if len(shapes) != 2 {
+		t.Fatalf("want one shape per filter structure, got %d: %+v", len(shapes), shapes)
+	}
+	for _, shape := range shapes {
+		if shape.Count == 2 && shape.CommandShape == "" {
+			t.Fatalf("the repeated filter should carry its local shape: %+v", shape)
+		}
 	}
 }
 

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ func TestSlowExecutionExamplesCarryExactCommandsAndScopeInJSON(t *testing.T) {
 		Operation: shape.Operation, Millis: 7890, Waits: map[string]float64{"write concern": 7800},
 		Command: json.RawMessage(`{"insert":"events","ordered":true,"writeConcern":{"j":true,"w":2,"wtimeout":10000}}`)}}
 	var out bytes.Buffer
-	if err := emit(&out, true, "slow", "case", map[string]any{"execution_examples": slowExecutionExamples(shape, runs, 3)}, "table prefix"); err != nil {
+	if err := emit(&out, true, "slow", "case", map[string]any{"execution_examples": slowExecutionExamples(shape, runs, 3, false)}, "table prefix"); err != nil {
 		t.Fatal(err)
 	}
 	var got struct {
@@ -57,8 +58,31 @@ func TestSlowExecutionExamplesCarryExactCommandsAndScopeInJSON(t *testing.T) {
 }
 
 func TestSlowExecutionExamplesEmptyDoesNotClaimNoObservedOperations(t *testing.T) {
-	got := slowExecutionExamples(analyze.Shape{Count: 12}, nil, 0)
+	got := slowExecutionExamples(analyze.Shape{Count: 12}, nil, 0, false)
 	if got["observed_operations"] != 12 || got["returned_count"] != 0 || got["executions"] == nil {
 		t.Fatalf("empty sample conflates absence: %+v", got)
+	}
+}
+
+// With redaction on, an example says what ran and what it cost, and carries none of the values the
+// customer's command was written with.
+func TestRedactedExamplesCarryStructureAndNoValues(t *testing.T) {
+	runs := []analyze.Execution{{
+		Millis:  2500,
+		Command: json.RawMessage(`{"find":"orders","filter":{"customer":"ACME Ltd","total":{"$gt":500}}}`),
+	}}
+	got := slowExecutionExamples(analyze.Shape{Count: 1}, runs, 1, true)
+	kept := got["executions"].([]analyze.Execution)
+	if len(kept) != 1 || kept[0].Command != nil {
+		t.Fatalf("the command document should be gone: %+v", kept)
+	}
+	shape := kept[0].CommandShape
+	if !strings.Contains(shape, "filter") || !strings.Contains(shape, "$gt") {
+		t.Errorf("the structure should remain: %s", shape)
+	}
+	for _, value := range []string{"ACME", "500"} {
+		if strings.Contains(shape, value) {
+			t.Errorf("%s is the customer's data and must not be kept: %s", value, shape)
+		}
 	}
 }

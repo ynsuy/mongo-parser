@@ -14,8 +14,10 @@ import (
 // the same one — show me that execution — and a count of a fingerprint cannot answer it. These are
 // the real lines, slowest first.
 
-// renderExecutions shows sampled executions of one shape.
-func renderExecutions(executions []analyze.Execution, options render.TableOptions) string {
+// renderExecutions shows sampled executions of one shape. With redact set, the command documents
+// under the table are printed as their structure alone, with every value replaced by what kind of
+// value it was: the same reading, with nothing of the customer's data in it to paste elsewhere.
+func renderExecutions(executions []analyze.Execution, redact bool, options render.TableOptions) string {
 	if len(executions) == 0 {
 		return ""
 	}
@@ -42,6 +44,13 @@ func renderExecutions(executions []analyze.Execution, options render.TableOption
 	lines := []string{table}
 	for _, entry := range executions {
 		rendered := command(entry.Command, entry.Operation, options.Width-6)
+		if redact {
+			shape, ok := analyze.CommandShape(entry.Command)
+			if !ok {
+				continue
+			}
+			rendered = cut(shape, options.Width-6)
+		}
 		if rendered == "" {
 			continue
 		}
@@ -140,6 +149,14 @@ func command(raw json.RawMessage, operation string, width int) string {
 	text := "{" + strings.Join(parts, ", ") + "}"
 	if width > 20 && len(text) > width {
 		text = text[:width-1] + "…"
+	}
+	return text
+}
+
+// cut shortens a rendering to the width the terminal has for it.
+func cut(text string, width int) string {
+	if width > 20 && len(text) > width {
+		return text[:width-1] + "…"
 	}
 	return text
 }

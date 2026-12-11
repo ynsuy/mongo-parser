@@ -14,6 +14,7 @@ import (
 type slowAttributes struct {
 	Type           string  `json:"type"`
 	Namespace      string  `json:"ns"`
+	QueryShape     string  `json:"queryShapeHash"`
 	QueryHash      string  `json:"queryHash"`
 	PlanCacheShape string  `json:"planCacheShapeHash"`
 	PlanSummary    string  `json:"planSummary"`
@@ -128,8 +129,12 @@ type Shape struct {
 	Sources            map[string]int `json:"sources"`
 	Apps               map[string]int `json:"applications,omitempty"`
 	GroupedBy          string         `json:"grouped_by"`
+	QueryShapeHash     string         `json:"query_shape_hash,omitempty"`
 	QueryHash          string         `json:"query_hash,omitempty"`
 	PlanCacheShapeHash string         `json:"plan_cache_shape_hash,omitempty"`
+	// CommandShape is the hash of the command's own structure, computed here and marked as local,
+	// for the lines on which the server reported no shape of its own.
+	CommandShape string `json:"command_shape,omitempty"`
 }
 
 // Inefficiency is how many documents were examined per document returned. A scan that reads
@@ -466,6 +471,9 @@ func wrapped(statement, envelope slowAttributes) slowAttributes {
 	if merged.PlanSummary == "" {
 		merged.PlanSummary = statement.PlanSummary
 	}
+	if merged.QueryShape == "" {
+		merged.QueryShape = statement.QueryShape
+	}
 	if merged.QueryHash == "" {
 		merged.QueryHash = statement.QueryHash
 	}
@@ -508,12 +516,13 @@ func (s *SlowQueries) count(record Record, attributes slowAttributes) {
 	operation, collection := operationOf(attributes)
 	namespace := namespaceOf(attributes.Namespace, collection)
 	plan := planOf(attributes.PlanSummary)
-	key, groupedBy := shapeID(attributes, namespace, operation, plan)
+	key, groupedBy, local := shapeID(attributes, namespace, operation, plan)
 	shape, seen := s.shapes[key]
 	if !seen {
 		shape = &Shape{
 			ID: loggedHash(attributes), Namespace: namespace, Operation: operation, Plan: plan, GroupedBy: groupedBy,
-			QueryHash: attributes.QueryHash, PlanCacheShapeHash: attributes.PlanCacheShape, First: record.At,
+			QueryShapeHash: attributes.QueryShape, QueryHash: attributes.QueryHash,
+			PlanCacheShapeHash: attributes.PlanCacheShape, CommandShape: local, First: record.At,
 			Sources: map[string]int{}, Apps: map[string]int{}, Errors: map[string]int{}, Timeline: Timeline{},
 		}
 		s.shapes[key] = shape
@@ -857,30 +866,51 @@ func (s *SlowQueries) Failures() (executions int, millis float64, byName map[str
 }
 
 // loggedHash returns the server-provided identifier verbatim. No identifier is invented.
+// loggedHash is the shape the server itself computed, by the name it computed it under:
+// queryShapeHash from 8.0, planCacheShapeHash from 7.0, queryHash before that. The first of them a
+// line carries is the one that identifies it.
 func loggedHash(attributes slowAttributes) string {
-	if attributes.PlanCacheShape != "" {
+	switch {
+	case attributes.QueryShape != "":
+		return attributes.QueryShape
+	case attributes.PlanCacheShape != "":
 		return attributes.PlanCacheShape
 	}
 	return attributes.QueryHash
 }
 
 // shapeID is an internal composite key, never a reported query shape identifier.
-// Without a server hash, only a namespace/operation/plan group can be established.
-func shapeID(attributes slowAttributes, namespace, operation, plan string) (string, string) {
-	groupedBy := "namespace"
-	if attributes.PlanCacheShape != "" {
+//
+// Without a hash from the server, the command's own structure identifies the line: two scans of
+// one collection under different filters are two shapes, and before the structure was read they
+// were one row. A line whose command was not logged, or could not be read, can still only be put
+// in its namespace/operation/plan group.
+func shapeID(attributes slowAttributes, namespace, operation, plan string) (string, string, string) {
+	groupedBy, local := "namespace", ""
+	switch {
+	case attributes.QueryShape != "":
+		groupedBy = "queryShapeHash"
+	case attributes.PlanCacheShape != "":
 		groupedBy = "planCacheShapeHash"
-	} else if attributes.QueryHash != "" {
+	case attributes.QueryHash != "":
 		groupedBy = "queryHash"
+	default:
+		if hash, ok := shapeKey(attributes.Command); ok {
+			groupedBy, local = "command_shape", hash
+		}
 	}
-	key, _ := json.Marshal([]string{namespace, operation, plan, groupedBy, loggedHash(attributes)})
-	return string(key), groupedBy
+	key, _ := json.Marshal([]string{namespace, operation, plan, groupedBy, loggedHash(attributes), local})
+	return string(key), groupedBy, local
 }
 
-// Label makes missing evidence explicit instead of displaying a synthetic hash.
+// Label is how a shape is named in a table: the server's own hash when it logged one, the local
+// structural one marked as local when it did not, and otherwise what is missing.
 func (s Shape) Label() string {
-	if s.ID == "" {
-		return "not logged"
+	switch {
+	case s.ID != "":
+		return s.ID
+	case s.CommandShape != "":
+		return "local:" + s.CommandShape
 	}
-	return s.ID
+	return "not logged"
 }

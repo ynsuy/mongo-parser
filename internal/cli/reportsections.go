@@ -48,12 +48,24 @@ func renderShapes(shapes []analyze.Shape, queries *analyze.SlowQueries, limit in
 // hashNote explains "not logged" only where a row says it. Printed unconditionally it was a line
 // about a word that was not on the screen.
 func hashNote(shapes []analyze.Shape) string {
+	local, grouped := false, false
 	for _, shape := range shapes {
-		if shape.ID == "" {
-			return "\n\"not logged\" is a namespace/operation/plan group, not one query shape: the server logged no hash for it."
+		switch {
+		case shape.ID != "":
+		case shape.CommandShape != "":
+			local = true
+		default:
+			grouped = true
 		}
 	}
-	return ""
+	note := ""
+	if local {
+		note += "\n\"local:\" is a shape this parser computed from the command's own structure, not a hash the server logged: the server logged none for those lines."
+	}
+	if grouped {
+		note += "\n\"not logged\" is a namespace/operation/plan group, not one query shape: the server logged no hash for it and the line carried no command to read."
+	}
+	return note
 }
 
 // renderReplication is the per-node summary with the per-namespace migrations under it: the nodes

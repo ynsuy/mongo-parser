@@ -582,10 +582,14 @@ func reportShapes(shapes []analyze.Shape, root string) []reportShape {
 func slowCommand(root string, shape analyze.Shape) string {
 	command := "mongo-parser slow " + root
 	switch {
-	case shape.QueryHash != "":
-		return command + " --query-hash " + shape.QueryHash
+	case shape.QueryShapeHash != "":
+		return command + " --query-hash " + shape.QueryShapeHash
 	case shape.PlanCacheShapeHash != "":
 		return command + " --query-hash " + shape.PlanCacheShapeHash
+	case shape.QueryHash != "":
+		return command + " --query-hash " + shape.QueryHash
+	case shape.CommandShape != "":
+		return command + " --query-hash " + shape.Label()
 	}
 	if shape.Namespace != "" {
 		command += " --ns " + shape.Namespace
