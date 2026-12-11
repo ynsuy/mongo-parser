@@ -3,6 +3,7 @@ package analyze
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 const replLines = `{"t":{"$date":"2026-09-03T10:00:00Z"},"s":"I","c":"REPL","id":21358,"ctx":"conn1","msg":"Replica set state transition","attr":{"newState":"SECONDARY","oldState":"STARTUP2","replicaSetName":"rs0"}}
@@ -203,5 +204,55 @@ func TestDecliningToStandIsNoElection(t *testing.T) {
 `
 	if node := readCluster(t, nodeLog{"node-a", lines}).Nodes()[0]; node.ElectionsCalled != 1 {
 		t.Errorf("elections called %d, want the one real election", node.ElectionsCalled)
+	}
+}
+
+// MongoDB has changed the words of a line before. The id it stamps on the line does not change, so
+// a state transition and an election are still read when the sentence is not one this parser has
+// ever seen.
+func TestClusterReadsEventsByLogIDWhenTheWordsChange(t *testing.T) {
+	c := NewCluster()
+	when := time.Date(2026, 9, 3, 10, 0, 0, 0, time.UTC)
+	add := func(id int, msg, attr string) {
+		r := at(when, msg, attr)
+		r.LogID = id
+		r.Source = "n"
+		c.Add(r)
+		when = when.Add(time.Minute)
+	}
+	add(idStateTransition, "Replica set member changed role", `{"newState":"PRIMARY","oldState":"SECONDARY"}`)
+	add(idElectionSucceeded, "This node won the vote", `{}`)
+	add(idElectionTimeout, "Calling for a vote", `{}`)
+	add(idElectionLost, "The vote went elsewhere", `{}`)
+	// The phases of that one election are not elections of their own.
+	add(idDryRunElection, "Asking around first", `{}`)
+	add(idDryRunElectionSucceed, "The asking went well", `{}`)
+	nodes := c.Nodes()
+	if len(nodes) != 1 {
+		t.Fatalf("want one node: %+v", nodes)
+	}
+	n := nodes[0]
+	if n.States["PRIMARY"] != 1 || n.LastState != "PRIMARY" {
+		t.Errorf("the transition was not read: %+v", n)
+	}
+	if n.ElectionsWon != 1 || n.ElectionsCalled != 1 || n.ElectionsLost != 1 {
+		t.Errorf("won %d, called %d, lost %d", n.ElectionsWon, n.ElectionsCalled, n.ElectionsLost)
+	}
+}
+
+// 4615652 is "Starting an election, since we've seen no PRIMARY in election timeout period". It
+// is the line a real bundle counts its elections from, and reading it as anything else lost every
+// election on a bundle that had eleven of them.
+func TestTheElectionTimeoutLineIsAnElection(t *testing.T) {
+	c := NewCluster()
+	r := at(time.Date(2026, 9, 3, 10, 0, 0, 0, time.UTC),
+		"Starting an election, since we've seen no PRIMARY in election timeout period",
+		`{"electionTimeoutPeriod":10000}`)
+	r.LogID = idElectionTimeout
+	r.Source = "n"
+	c.Add(r)
+	nodes := c.Nodes()
+	if len(nodes) != 1 || nodes[0].ElectionsCalled != 1 {
+		t.Fatalf("want one election called: %+v", nodes)
 	}
 }

@@ -256,7 +256,7 @@ func (c *Cluster) Add(record Record) {
 	}
 
 	message := strings.ToLower(record.Msg)
-	relevant := strings.Contains(message, "state transition") || strings.Contains(message, "new state") ||
+	relevant := clusterEventIDs[record.LogID] || strings.Contains(message, "state transition") || strings.Contains(message, "new state") ||
 		message == "process details" || strings.HasPrefix(message, "mongodb starting") ||
 		message == "shutting down" || message == "now exiting" || message == "mongodb starting" ||
 		strings.Contains(message, "now in state") || strings.Contains(message, "found self") ||
@@ -283,17 +283,17 @@ func (c *Cluster) Add(record Record) {
 	// A clean exit and the start that follows it are the only lines that say the process was not
 	// there. A long silence in the middle of a bundle is a maintenance window as often as it is an
 	// outage, and nothing else in a log tells the two apart.
-	case message == "shutting down", message == "now exiting":
+	case message == "shutting down", message == "now exiting", record.LogID == idShuttingDown, record.LogID == idNowExiting:
 		c.lifecycle[record.Source] = append(c.lifecycle[record.Source],
 			stateEvent{at: record.At, state: StateStopped, evidence: Observed, seenBy: record.Source})
-	case message == "mongodb starting":
+	case message == "mongodb starting", record.LogID == idStarting:
 		c.lifecycle[record.Source] = append(c.lifecycle[record.Source],
 			stateEvent{at: record.At, state: "STARTUP", evidence: Observed, seenBy: record.Source})
 	// Where "Found self in config" is absent — 7.0 does not write it, and a log rotated past the
 	// last restart may not hold it either — the host and port the process states are a candidate
 	// for the same join. Only a candidate: on a cloud host the machine's own name and the name the
 	// set knows it by are different strings, so it is used only if the roster contains it.
-	case message == "process details", strings.HasPrefix(message, "mongodb starting"):
+	case message == "process details", record.LogID == idProcessDetails, strings.HasPrefix(message, "mongodb starting"):
 		var attributes replAttributes
 		record.DecodeAttributes(&attributes)
 		if attributes.Host != "" && attributes.Port != 0 {
@@ -302,7 +302,7 @@ func (c *Cluster) Add(record Record) {
 	// "Found self in config" is the only line that ties a log file to the name its peers know it
 	// by outright. A process reports its machine's hostname at startup; the set knows it by
 	// whatever the replica set config says, and on a cloud host those are never the same string.
-	case strings.Contains(message, "found self"):
+	case strings.Contains(message, "found self"), record.LogID == idFoundSelf:
 		var attributes replAttributes
 		record.DecodeAttributes(&attributes)
 		if attributes.Member != "" {
@@ -316,7 +316,8 @@ func (c *Cluster) Add(record Record) {
 	// The config names every member of the set, including the ones this bundle has no log for and
 	// the ones nothing could reach. Leaving those out of the roster is how a missing shard goes
 	// unnoticed in a report about a set that has one.
-	case strings.Contains(message, "config in use"), strings.Contains(message, "member of a replica set"):
+	case strings.Contains(message, "config in use"), strings.Contains(message, "member of a replica set"),
+		record.LogID == idConfigInUse, record.LogID == idMemberOfSet:
 		var attributes replAttributes
 		record.DecodeAttributes(&attributes)
 		if attributes.Config.Set == "" {
@@ -336,7 +337,8 @@ func (c *Cluster) Add(record Record) {
 	// Two heartbeat lines say what a peer saw: "Member is in new state" puts the state in an
 	// attribute, and "Member is now in state RS_DOWN" spells it in the message — and that second
 	// one is the only line in a log that ever says a member went away.
-	case strings.Contains(message, "new state"), strings.Contains(message, "now in state"):
+	case strings.Contains(message, "new state"), strings.Contains(message, "now in state"),
+		record.LogID == idMemberNewState, record.LogID == idMemberStateDown:
 		var attributes replAttributes
 		record.DecodeAttributes(&attributes)
 		state := attributes.NewState
@@ -358,7 +360,7 @@ func (c *Cluster) Add(record Record) {
 			c.truncated[attributes.Member] = true
 		}
 		c.unstable.Add(record.At, 0, 0)
-	case strings.Contains(message, "state transition"):
+	case strings.Contains(message, "state transition"), record.LogID == idStateTransition:
 		var attributes replAttributes
 		record.DecodeAttributes(&attributes)
 		if memberStates[attributes.NewState] {
@@ -385,18 +387,21 @@ func (c *Cluster) Add(record Record) {
 		}
 	// Only the node's own "election succeeded" counts a win. "Logging transition to primary to
 	// oplog on stepup" is bookkeeping the same node writes afterwards, not a second election.
-	case strings.Contains(message, "election succeeded"):
+	case strings.Contains(message, "election succeeded"), record.LogID == idElectionSucceeded:
 		node.ElectionsWon++
 		c.unstable.Add(record.At, 0, 0)
-	case strings.Contains(message, "election failed"), strings.Contains(message, "not becoming primary"):
+	case strings.Contains(message, "election failed"), strings.Contains(message, "not becoming primary"),
+		strings.Contains(message, "lost election"), record.LogID == idElectionLost:
 		node.ElectionsLost++
 		c.unstable.Add(record.At, 0, 0)
 	// "Not starting an election, since we are not electable" is a node saying it will not stand:
 	// a hidden or priority-0 member logs it every few seconds, and it is no election at all.
-	case strings.Contains(message, "not starting an election"):
+	// A node that will not stand says so every few seconds, and the phases of one election are not
+	// elections of their own. Neither is counted.
+	case strings.Contains(message, "not starting an election"), electionPhaseIDs[record.LogID]:
 	// A dry run asks whether an election could be won; the real attempt that may follow logs
 	// "Starting an election". Counting both reports one election as two.
-	case strings.Contains(message, "starting an election"):
+	case strings.Contains(message, "starting an election"), electionStartIDs[record.LogID]:
 		node.ElectionsCalled++
 		c.unstable.Add(record.At, 0, 0)
 	case strings.Contains(message, "stepping down"), strings.Contains(message, "step down"):
