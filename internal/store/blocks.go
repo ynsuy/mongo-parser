@@ -40,39 +40,50 @@ type Record struct {
 	Raw       string
 
 	// The attributes cut out of Raw, once: several analyzers read every line's.
-	attrRaw  json.RawMessage
+	attrText string
 	attrRead bool
 }
 
 // Attr is the line's attributes as JSON, or nil.
 func (r *Record) Attr() json.RawMessage {
-	if r.attr != "" {
-		return json.RawMessage(r.attr)
+	if text := r.AttrText(); text != "" {
+		return json.RawMessage(text)
 	}
-	if !r.attrRead {
-		r.attrRaw, r.attrRead = r.readAttr(), true
-	}
-	return r.attrRaw
+	return nil
 }
 
-func (r *Record) readAttr() json.RawMessage {
+// AttrText is the same attributes as text, and it is the one to read when a scanner walks them
+// rather than decoding them: it hands back the slice of the line they already sit in, where Attr
+// copies them into bytes of their own. Over a bundle's lines that copy is the larger half of the
+// work of reading a field.
+func (r *Record) AttrText() string {
+	if r.attr != "" {
+		return r.attr
+	}
+	if !r.attrRead {
+		r.attrText, r.attrRead = r.readAttr(), true
+	}
+	return r.attrText
+}
+
+func (r *Record) readAttr() string {
 	start := strings.IndexByte(r.Raw, '{')
 	if start < 0 {
-		return nil
+		return ""
 	}
 	if value, found, ok := Field(r.Raw[start:], "attr"); ok {
 		if !found {
-			return nil
+			return ""
 		}
-		return json.RawMessage(value)
+		return value
 	}
 	var line struct {
 		Attr json.RawMessage `json:"attr"`
 	}
 	if json.Unmarshal([]byte(r.Raw[start:]), &line) != nil {
-		return nil
+		return ""
 	}
-	return line.Attr
+	return string(line.Attr)
 }
 
 // SetAttr records attributes that are not inside the raw line.

@@ -45,6 +45,8 @@ commands:
   slow        rank slow query shapes by the time they cost
   ddl         index builds and catalogue changes, with their timing
   health      the conditions the server logged without raising a severity
+  clients     who was connected, who failed to authenticate, and whose operations the server
+              spent its logged time on
   storage     how much data there is, and which collections hold it
   shell       what the bundle's shell printouts say: serverStatus, rs.status, hostInfo, cmdline
   ingest      read the bundle into the store now (every other command does it when it has to)
@@ -92,25 +94,27 @@ on 10:00.
 
 // commands is the whole command table: the word a caller types, and what answers it.
 var commands = map[string]func(string, []string) error{
-	"report":     runReport,
-	"coverage":   runCoverage,
-	"deployment": runDeployment,
-	"topology":   runDeployment,
-	"metrics":    runMetrics,
-	"logs":       runLogs,
-	"lines":      runLines,
-	"slow":       runSlow,
-	"ddl":        runDDL,
-	"catalogue":  runDDL,
-	"health":     runHealth,
-	"signals":    runHealth,
-	"storage":    runStorage,
-	"data":       runStorage,
-	"shell":      runShell,
-	"ingest":     runIngest,
-	"prune":      runPrune,
-	"labels":     runLabels,
-	"label":      runLabel,
+	"report":      runReport,
+	"coverage":    runCoverage,
+	"deployment":  runDeployment,
+	"topology":    runDeployment,
+	"metrics":     runMetrics,
+	"logs":        runLogs,
+	"lines":       runLines,
+	"slow":        runSlow,
+	"ddl":         runDDL,
+	"catalogue":   runDDL,
+	"health":      runHealth,
+	"signals":     runHealth,
+	"clients":     runClients,
+	"connections": runClients,
+	"storage":     runStorage,
+	"data":        runStorage,
+	"shell":       runShell,
+	"ingest":      runIngest,
+	"prune":       runPrune,
+	"labels":      runLabels,
+	"label":       runLabel,
 }
 
 // pathless are the commands that are about this machine rather than about one bundle, and so take

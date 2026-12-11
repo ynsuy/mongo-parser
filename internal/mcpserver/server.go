@@ -159,10 +159,11 @@ type slowIn struct {
 	Plan      string `json:"plan,omitempty" jsonschema:"COLLSCAN, IXSCAN, IDHACK, COUNT or EOF"`
 	NS        string `json:"ns,omitempty" jsonschema:"Namespace, e.g. shop.orders"`
 	Op        string `json:"op,omitempty" jsonschema:"Only these operations: a command name (find, aggregate, insert, update, delete, getMore, findAndModify), a comma-separated list of them, or a group: writes, reads, ddl"`
-	QueryHash string `json:"query_hash,omitempty" jsonschema:"Exact queryHash or planCacheShapeHash from the log"`
+	QueryHash string `json:"query_hash,omitempty" jsonschema:"Exact queryShapeHash, planCacheShapeHash or queryHash from the log, or a local:<hash> the parser computed from the command"`
 	WaitedOn  string `json:"waited_on,omitempty" jsonschema:"Keep only the shapes whose biggest wait is this: flow control, write concern, lock acquire, ticket queue, storage read or remote shards"`
 	Examples  *int   `json:"examples,omitempty" jsonschema:"How many real logged executions of the shape to show, slowest first, with the command each one ran. Defaults to 3 once a filter is given; 0 leaves them out."`
 	NoDetail  bool   `json:"no_detail,omitempty" jsonschema:"Leave out the drill-down a filter would otherwise add, keeping only the ranked table"`
+	Redact    bool   `json:"redact,omitempty" jsonschema:"Give each example command as its structure alone, every value replaced by the kind of value it was. Use when the command documents would otherwise carry the customer's own data further than they need to go."`
 	window
 }
 
@@ -201,6 +202,13 @@ type healthIn struct {
 	window
 }
 
+type clientsIn struct {
+	bundle
+	Top    int    `json:"top,omitempty" jsonschema:"How many clients, addresses and failures to show, 1 to 100"`
+	Bucket string `json:"bucket,omitempty" jsonschema:"The length of one row of connection activity: 5m, 1h, 24h. Default 1h"`
+	window
+}
+
 type deploymentIn struct {
 	bundle
 	window
@@ -235,9 +243,9 @@ func (s *server) register(srv *mcp.Server) {
 				"contains", p.Contains, "group", p.Group, "records", p.Records)
 			return "logs", append(args, p.window.args()...)
 		})
-	tool(srv, s, "mongo_slow", "Rank slow query shapes by summed logged elapsed duration, with count, average, p95 and maximum duration, documents and keys examined, documents examined per document returned, bytes read, and what each shape mostly waited for. Under the table, summed timing fields across observed slow operations: flow control, write concern, lock acquire, ticket queue, storage read, remote shards, cpu, and what the log did not account for. Timing fields may overlap or be absent and do not establish cause. Always report the observed count and time bounds; a single slow execution does not establish recurrence or total workload frequency. Naming a filter — ns, plan, query_hash or waited_on — also adds a drill-down for the costliest shape it kept: duration and execution series, the full distribution of every measure with min, average, p50, p95, p99, max and total, and the slowest real logged executions with the command document each one ran. Query hashes are the original logged values. Rows without a hash are namespace/operation/plan groups, not known query shapes.",
+	tool(srv, s, "mongo_slow", "Rank slow query shapes by summed logged elapsed duration, with count, average, p95 and maximum duration, documents and keys examined, documents examined per document returned, bytes read, and what each shape mostly waited for. Under the table, summed timing fields across observed slow operations: flow control, write concern, lock acquire, ticket queue, storage read, remote shards, cpu, and what the log did not account for. Timing fields may overlap or be absent and do not establish cause. Always report the observed count and time bounds; a single slow execution does not establish recurrence or total workload frequency. Naming a filter — ns, plan, query_hash or waited_on — also adds a drill-down for the costliest shape it kept: duration and execution series, the full distribution of every measure with min, average, p50, p95, p99, max and total, and the slowest real logged executions with the command document each one ran. Query hashes are the original logged values: queryShapeHash on 8.0, planCacheShapeHash on 7.0, queryHash before that. A row written local:<hash> carries no hash from the server and is identified by the command's own structure, computed here with every value replaced by the kind of value it was. A row written as not logged has neither, and is a namespace/operation/plan group rather than one query shape.",
 		func(p slowIn) (string, []string) {
-			args := flags("top", p.Top, "plan", p.Plan, "ns", p.NS, "op", p.Op, "query-hash", p.QueryHash,
+			args := flags("redact", p.Redact, "top", p.Top, "plan", p.Plan, "ns", p.NS, "op", p.Op, "query-hash", p.QueryHash,
 				"waited-on", p.WaitedOn, "no-detail", p.NoDetail)
 			if p.Examples != nil {
 				args = append(args, "--examples", strconv.Itoa(*p.Examples))
@@ -268,6 +276,11 @@ func (s *server) register(srv *mcp.Server) {
 	tool(srv, s, "mongo_health", "The conditions MongoDB logs at severity I and therefore never ranks by severity: authentication failures, write conflicts, lock timeouts, cursors reaped, operations killed, heartbeat failures, members reported unreachable, stale routing tables, jumbo chunks, connection churn, storage operations that took too long, clock skew. Each with a count, a rate per minute, when it started and stopped and how many nodes saw it. Counts and rates do not establish impact or cause; review_priority is a navigation aid, not logged severity. A condition here is a pattern in the message text, not a verdict: confirm it with mongo_logs or mongo_lines.",
 		func(p healthIn) (string, []string) {
 			return "health", append(flags("top", p.Top), p.window.args()...)
+		})
+
+	tool(srv, s, "mongo_clients", "Who was connected, who failed to get in, and whose operations the server spent its logged slow time on. Connection activity per node and time bucket: accepted, ended, how many the server said were open at the time, authentications that succeeded and failed, connections refused for want of room. Then the slow operations attributed to the client that ran them — database user, address, application and driver, with the namespaces they touched — the addresses that connected, and the authentication failures grouped by user, database, mechanism and the error's name. A client is named by the connection the server logged it on (ctx conn123), never by its address alone, and an operation on a connection this log never introduced is counted apart rather than guessed at: behind a router most connections are pooled and opened before the log begins, so a large unattributed share is the normal reading there and not a missing answer.",
+		func(p clientsIn) (string, []string) {
+			return "clients", append(flags("top", p.Top, "bucket", p.Bucket), p.window.args()...)
 		})
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "mongo_page", Annotations: readOnly, Description: "Read another page of a parser answer that was too big for one result. A paged answer starts with a line naming its result id and page count; it is one JSON document split at byte boundaries, so join the pages in order and read every page before concluding anything from it. Nothing in a paged answer is omitted."},
