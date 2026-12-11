@@ -17,8 +17,11 @@ type Minute struct {
 	// Past is how many seconds of the minute the signal spent past the rule's threshold, scaled to a
 	// full minute when samples were missing from it. Zero for a rule without a threshold.
 	Past float64 `json:"past,omitempty"`
-	// Samples is how many seconds the minute held.
+	// Samples is how many seconds the minute held, and Valued how many of them had a value at
+	// all: a ratio's second with nothing below the line has none. Past is read off the valued
+	// ones, so the two together say what its share was measured on.
 	Samples int `json:"samples"`
+	Valued  int `json:"samples_valued"`
 }
 
 // Value is the minute read through the rule's view.
@@ -39,6 +42,11 @@ func (m Minute) Value(r Rule) float64 {
 // A minute is kept only when it holds at least half the seconds a full minute holds: the reading at
 // the edge of the window, or either side of a gap, is a few seconds and not a minute. A ratio's
 // minute is also dropped when its divisor summed to less than the rule's min_den.
+//
+// A time view is a share of the seconds that had a value, scaled to a minute, so a minute in which
+// most seconds had none would state a share of the whole minute on the strength of a few of them:
+// two busy seconds out of sixty would read as a minute spent entirely past the threshold. Such a
+// minute is dropped rather than scaled up.
 func Minutes(r Rule, seconds []Second) []Minute {
 	type acc struct {
 		num, den        float64
@@ -72,7 +80,10 @@ func Minutes(r Rule, seconds []Second) []Minute {
 		if a.n*2 < full || a.den <= 0 || a.den < r.Signal.MinDen || a.valued == 0 {
 			continue
 		}
-		m := Minute{At: time.Unix(key*60, 0).UTC(), Mean: r.Signal.finish(a.num, a.den), Max: a.max, Min: a.min, Samples: a.n}
+		if r.Timed() && a.valued*2 < a.n {
+			continue
+		}
+		m := Minute{At: time.Unix(key*60, 0).UTC(), Mean: r.Signal.finish(a.num, a.den), Max: a.max, Min: a.min, Samples: a.n, Valued: a.valued}
 		if r.Timed() {
 			m.Past = math.Round(float64(a.past)/float64(a.valued)*60*10) / 10
 		}

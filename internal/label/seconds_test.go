@@ -192,3 +192,33 @@ func TestAnUnsetCommitTimeIsNotLag(t *testing.T) {
 		t.Fatalf("an unset commit time was read as lag: %+v", got)
 	}
 }
+
+// A time view says what share of a minute the signal was past its threshold. When most of the
+// minute's seconds had no value at all, that share would be the few that did, stretched over the
+// whole minute, so the minute is dropped instead.
+func TestTimeViewDropsAMinuteMostlyWithoutValues(t *testing.T) {
+	r := rule(t, "cpu.busy_above_95")
+	minute := start.Truncate(time.Minute)
+	seconds := make([]Second, 0, 60)
+	for i := range 60 {
+		at := minute.Add(time.Duration(i) * time.Second)
+		if i < 50 {
+			// No denominator: the second has no value, the way a ratio reads when nothing
+			// completed in it.
+			seconds = append(seconds, Second{At: at, num: 100, den: 0, Value: r.Signal.finish(100, 0)})
+			continue
+		}
+		seconds = append(seconds, Second{At: at, num: 99, den: 100, Value: r.Signal.finish(99, 100)})
+	}
+	if got := Minutes(r, seconds); len(got) != 0 {
+		t.Fatalf("ten valued seconds out of sixty should not state a minute's share: %+v", got)
+	}
+	// The same minute, valued throughout, is kept and reports the share it measured.
+	for i := range seconds {
+		seconds[i] = Second{At: seconds[i].At, num: 99, den: 100, Value: r.Signal.finish(99, 100)}
+	}
+	got := Minutes(r, seconds)
+	if len(got) != 1 || got[0].Past < 59 || got[0].Valued != 60 {
+		t.Fatalf("a fully valued minute above the threshold should read as a full minute: %+v", got)
+	}
+}

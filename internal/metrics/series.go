@@ -65,11 +65,12 @@ func derive(samples *ftdc.Samples, path, mode string, from, to time.Time) []poin
 		}
 		return points
 	}
-	previous, previousAt, reset := math.NaN(), time.Time{}, false
+	longest := maxElapsedMillis(samples)
+	previous, previousAt := math.NaN(), time.Time{}
 	for i, value := range values {
 		at := time.UnixMilli(samples.Timestamps[i]).UTC()
 		if math.IsNaN(value) {
-			previous, previousAt, reset = math.NaN(), time.Time{}, false
+			previous, previousAt = math.NaN(), time.Time{}
 			continue
 		}
 		elapsed := at.Sub(previousAt).Milliseconds()
@@ -78,17 +79,24 @@ func derive(samples *ftdc.Samples, path, mode string, from, to time.Time) []poin
 			// No baseline yet, so no interval to measure.
 		case value < previous:
 			// The counter went backwards: the process restarted and this interval has no rate.
-			reset = true
-		case reset:
-			// The first interval after a restart counts from an unknown origin, which would show
-			// up as a spike that never happened.
-			reset = false
+			// The next one does: both its ends belong to the new process.
+		case elapsed > longest:
+			// The samples either side of a long gap are a baseline and a total, not an interval.
+			// Their difference spread over the gap is the gap's average, and drawn at its end it
+			// reads as a reading of that moment, which is the one thing it is not.
 		case inWindow(at):
 			points = append(points, point{at, (value - previous) * 1000 / float64(elapsed)})
 		}
 		previous, previousAt = value, at
 	}
 	return points
+}
+
+// maxElapsedMillis is the longest interval a rate is still read across: ten samples, or five
+// minutes when the samples come faster than that. Past it the reading says more about the gap than
+// about the counter.
+func maxElapsedMillis(samples *ftdc.Samples) int64 {
+	return max(10*SampleInterval(samples)*1000, 5*60*1000)
 }
 
 // pools are the metrics whose event is running out. What is left of a ticket pool or a connection
