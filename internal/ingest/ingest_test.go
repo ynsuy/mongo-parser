@@ -419,8 +419,9 @@ func TestExportPodsJoinTheirDatacentersNode(t *testing.T) {
 // lines, and moved back to UTC.
 func TestExportInLocalTimeIsMovedToUTC(t *testing.T) {
 	csv := "\"@timestamp\";message;severity;\"instance-id\"\n"
-	for i := range 6 {
-		csv += fmt.Sprintf("\"2026-01-01 12:0%d:00.100\";\"x, attr={'lastCommittedWall': {'$date': '2026-01-01T10:0%d:00.000Z'}}\";I;\"pod-0\"\n", i, i)
+	for i := range 40 {
+		// The export's column runs two hours ahead of the server's own clock all the way through.
+		csv += fmt.Sprintf("\"2026-01-01 12:%02d:00.100\";\"x, attr={'lastCommittedWall': {'$date': '2026-01-01T10:%02d:00.000Z'}}\";I;\"pod-0\"\n", i, i)
 	}
 	_, note, offset, err := ReadCSVLog(strings.NewReader(csv), func(string, store.Record) {})
 	if err != nil || offset != 2*3600*1000 {
@@ -462,5 +463,26 @@ func TestOverlappingLogsAreReadOnce(t *testing.T) {
 	_ = st.DB.QueryRow(`SELECT count(*) FROM stream`).Scan(&streams)
 	if lines != 40 || streams != 1 {
 		t.Fatalf("%d lines in %d streams, want the archive's 40 in one", lines, streams)
+	}
+}
+
+// An idle replica set repeats the same last-written time in every heartbeat. Read as the export's
+// distance from UTC, that time would move the whole export by however stale it was, so a distance
+// that grows as the export runs is refused and the rows are left where they are.
+func TestExportWithStaleServerTimesIsNotMoved(t *testing.T) {
+	csv := "\"@timestamp\";message;severity;\"instance-id\"\n"
+	for i := range 120 {
+		// The column is already UTC; the wall time inside every line is the same old write.
+		csv += fmt.Sprintf("\"2026-01-01 12:%02d:00.100\";\"x, attr={'lastCommittedWall': {'$date': '2026-01-01T08:45:00.000Z'}}\";I;\"pod-0\"\n", i)
+	}
+	_, note, offset, err := ReadCSVLog(strings.NewReader(csv), func(string, store.Record) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if offset != 0 {
+		t.Fatalf("offset %d: a stale write is not the export's zone", offset)
+	}
+	if strings.Contains(note, "ahead of UTC") {
+		t.Errorf("note %q claims a zone the lines do not support", note)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -378,13 +379,28 @@ const (
 	zoneStep    = 15 * 60 * 1000
 	zoneSlack   = 2 * 60 * 1000
 	enoughVotes = 2000
+	// minZoneVotes is the least evidence a whole export is moved on. Every row's time is rewritten
+	// by what these lines say, so a handful of them is not enough to do it with.
+	minZoneVotes = 20
 )
 
-// zoneVotes counts, per offset, the rows that put their time that far from the server's.
-type zoneVotes map[int64]int
+// zoneVotes is what each line said about how far the export's clock runs from the server's: the
+// row's own time, and the distance rounded to the quarter hour zones are made of.
+//
+// A server time inside a line is the time of something that already happened, so it is at or
+// before the line's own time and the distance it gives is the export's offset plus the event's
+// age. A fresh event gives the offset; a stale one — the last write of an idle replica set,
+// repeated in every heartbeat — gives more, and gives the same wrong answer on every line, which
+// no count of agreeing lines would catch. What does catch it is that the age grows as the export
+// runs while an offset does not, so the two halves of the export are read separately and must say
+// the same thing.
+type zoneVotes struct {
+	at    []int64
+	steps []int64
+}
 
-func (v zoneVotes) observe(rowTS int64, text string) {
-	if len(v) > 0 && v.total() >= enoughVotes {
+func (v *zoneVotes) observe(rowTS int64, text string) {
+	if len(v.at) >= enoughVotes {
 		return
 	}
 	if !strings.Contains(text, "$date") && !strings.Contains(text, "$timestamp") {
@@ -409,7 +425,7 @@ func (v zoneVotes) observe(rowTS int64, text string) {
 		if residual := diff - step; residual < -zoneSlack || residual > zoneSlack || step < -14*3600*1000 || step > 14*3600*1000 {
 			continue
 		}
-		v[step]++
+		v.at, v.steps = append(v.at, rowTS), append(v.steps, step)
 	}
 }
 
@@ -420,24 +436,57 @@ func sign(n int64) int64 {
 	return 1
 }
 
-func (v zoneVotes) total() int {
-	n := 0
-	for _, c := range v {
-		n += c
-	}
-	return n
-}
+func (v *zoneVotes) total() int { return len(v.steps) }
 
 // offset is the export's distance from UTC when the rows agree on one, with how many said so.
-func (v zoneVotes) offset() (int64, int, bool) {
-	best, count := int64(0), 0
-	for step, c := range v {
-		if c > count || (c == count && step == 0) {
-			best, count = step, c
+//
+// The smallest well-supported distance is the one taken, because an event's age only ever adds to
+// it, and the earlier and the later half of the export must arrive at it separately.
+func (v *zoneVotes) offset() (int64, int, bool) {
+	total := len(v.steps)
+	if total < minZoneVotes {
+		return 0, 0, false
+	}
+	step, count, found := supported(v.steps)
+	if !found {
+		return 0, 0, false
+	}
+	order := make([]int, total)
+	for i := range order {
+		order[i] = i
+	}
+	sort.Slice(order, func(i, j int) bool { return v.at[order[i]] < v.at[order[j]] })
+	half := total / 2
+	for _, part := range [][]int{order[:half], order[half:]} {
+		steps := make([]int64, 0, len(part))
+		for _, i := range part {
+			steps = append(steps, v.steps[i])
+		}
+		if s, _, ok := supported(steps); !ok || s != step {
+			// The distance moved as the export ran, so it is not the export's distance from UTC.
+			return 0, 0, false
 		}
 	}
-	total := v.total()
-	return best, count, total >= 5 && count*10 >= total*6
+	return step, count, true
+}
+
+// supported is the smallest distance a fifth of the votes, and at least three of them, agree on.
+func supported(steps []int64) (int64, int, bool) {
+	counts := map[int64]int{}
+	for _, step := range steps {
+		counts[step]++
+	}
+	order := make([]int64, 0, len(counts))
+	for step := range counts {
+		order = append(order, step)
+	}
+	sort.Slice(order, func(i, j int) bool { return order[i] < order[j] })
+	for _, step := range order {
+		if c := counts[step]; c >= 3 && c*5 >= len(steps) {
+			return step, c, true
+		}
+	}
+	return 0, 0, false
 }
 
 // ReadCSVLog reads a log export: one MongoDB line per row, the attributes printed as
